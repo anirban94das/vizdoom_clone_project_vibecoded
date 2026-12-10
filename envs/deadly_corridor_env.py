@@ -10,6 +10,14 @@ shotgun that ShotgunGuy enemies drop on death (confirmed via the labels
 buffer — this scenario's monsters are Zombieman and ShotgunGuy).
 hit_reward_bonus rewards landing a shot on an enemy (HITCOUNT) even before it
 dies, denser signal than the kill bonus alone.
+
+doom_skill defaults to DOOM_SKILL_DEFAULT (1), overriding the .cfg's 5: at
+skill 5 the enemies kill the agent within ~2.5 s, a random policy lands ~0.17
+hits/episode, and PPO collapsed (entropy -> 0 within ~20k steps, 2026-12-11)
+onto "sprint forward and die", which the built-in distance reward pays well.
+Raise it as a curriculum once credited kills appear (train_deadly_corridor.py
+--doom-skill N). Training, its unshaped eval, and watching all go through this
+default, so they stay on the same difficulty unless overridden.
 """
 
 import gymnasium as gym
@@ -17,6 +25,7 @@ import gymnasium as gym
 from envs.common import make_vizdoom_env
 
 ENV_ID = "VizdoomDeadlyCorridor-v1"
+DOOM_SKILL_DEFAULT = 3
 
 # Knobs this scenario turns on by default; every knob not named here defaults
 # off in make_vizdoom_env. A train_*.py --flag overrides any of these.
@@ -29,11 +38,15 @@ SHAPING_DEFAULTS = {
 
 
 def make_deadly_corridor_env(
-    render_mode: str | None = None, frame_skip: int = 4, **shaping_overrides: float
+    render_mode: str | None = None,
+    frame_skip: int = 4,
+    doom_skill: int = DOOM_SKILL_DEFAULT,
+    **shaping_overrides: float,
 ) -> gym.Env:
     return make_vizdoom_env(
         ENV_ID,
         render_mode=render_mode,
         frame_skip=frame_skip,
+        doom_skill=doom_skill,
         **{**SHAPING_DEFAULTS, **shaping_overrides},
     )

@@ -25,10 +25,10 @@ behavior. Do not run alongside another train_*.py (8 physical cores).
 import _bootstrap  # noqa: F401  -- prepends the repo root to sys.path
 
 from train_common import build_parser, reward_kwargs_from_args, run_training
-from envs.deadly_corridor_env import make_deadly_corridor_env
+from envs.deadly_corridor_env import DOOM_SKILL_DEFAULT, make_deadly_corridor_env
 
-# Harder, sparser-reward scenario (doom_skill=5, must navigate under fire)
-# than basic.wad's ~100k-step convergence.
+# Harder, sparser-reward scenario than basic.wad's ~100k-step convergence
+# (must navigate under fire; difficulty via --doom-skill).
 TOTAL_TIMESTEPS = 300_000
 MODEL_PATH = "models/latest/ppo_deadly_corridor_shaped.zip"
 # Pre-reward-shaping baseline run's final saved model — used only as a
@@ -45,10 +45,14 @@ REWARD_DEFAULTS = {
 
 
 def main() -> None:
-    args = build_parser(REWARD_DEFAULTS, ent_coef=0.01).parse_args()
+    parser = build_parser(REWARD_DEFAULTS, ent_coef=0.01)
+    # Curriculum knob (see envs/deadly_corridor_env.py): also applies to the
+    # periodic unshaped eval, which inherits these env_kwargs.
+    parser.add_argument("--doom-skill", type=int, default=DOOM_SKILL_DEFAULT, choices=range(1, 6))
+    args = parser.parse_args()
     run_training(
         make_env_fn=make_deadly_corridor_env,
-        env_kwargs=reward_kwargs_from_args(args),
+        env_kwargs={**reward_kwargs_from_args(args), "doom_skill": args.doom_skill},
         scenario="ppo_deadly_corridor_shaped",
         model_path=MODEL_PATH,
         total_timesteps=TOTAL_TIMESTEPS,
