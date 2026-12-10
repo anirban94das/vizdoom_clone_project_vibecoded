@@ -44,6 +44,40 @@ Scenarios with sufficient built-in reward (`basic` and its variants) leave every
 
 The more general Zeiler & Fergus (2014) style CNN-diagnostics toolkit (deconvnet reconstruction, occlusion sensitivity, saliency/guided backprop) that used to live in this repo now lives in a separate, standalone NN-visualization project — it wasn't DOOM-specific enough to keep here.
 
+### What the CNN sees
+
+Images from the trained models, made with the Zeiler & Fergus (2014) techniques described in [`VISUALIZING_WHAT_THE_CNN_SEES.md`](VISUALIZING_WHAT_THE_CNN_SEES.md). For each one, the **agent itself played** the level up to that frame (`--agent-plays`), so it's a situation the agent actually reaches.
+
+How to read them:
+- **Occlusion sensitivity:** a grey 12×12 patch is slid across the frame, and each panel shows how much one action's probability drops when that spot is hidden. **Red = hiding this spot lowers that action's probability**, i.e. the decision depends on it. The last panel does the same for the value estimate (how much reward the agent expects).
+- **Saliency:** the gradient of the chosen action's probability with respect to each pixel. Bright pixels are the ones where a small change would move the decision most.
+
+**basic** — the monster is right of center and the agent moves right (P=0.999). Hiding the monster, or the stretch of back wall to its left, is what removes that choice: it's lining up its shot from where the monster stands.
+
+<img src="docs/cnn_vision/basic/occlusion.png" width="720">
+
+**defend_the_line** — enemies approach in a row and the agent fires (ATTACK, P=0.89). The decision depends on the horizontal band the enemies stand in, and on the area just above it.
+
+<img src="docs/cnn_vision/defend_the_line/occlusion.png" width="720">
+<img src="docs/cnn_vision/defend_the_line/saliency_action.png" width="480">
+
+**deadly_corridor (the collapsed model)** — two enemies are right in front of it, and the agent still picks MOVE_FORWARD with P=1.000. Hiding any part of the frame barely changes that: the largest drop is 0.18, at one small spot next to an enemy. The other actions' panels are around 1e-11, which is numerical noise drawn at an autoscaled colour range. The policy is saturated: it no longer responds to what's on screen. That's the reward hack described under Known gotchas, as a picture (and why this model needs retraining, not more training).
+
+<img src="docs/cnn_vision/deadly_corridor/occlusion.png" width="720">
+<img src="docs/cnn_vision/deadly_corridor/saliency_action.png" width="480">
+
+Each `docs/cnn_vision/<level>/` folder also holds a layer-3 deconvnet reconstruction (`deconv_layer2_ch*.png`). It shows which input pixels drive that layer's most active feature map.
+
+To regenerate (the script lives in the sibling `visualize_NNs_VC_` project; run it from this repo's root so it can import `envs/`):
+
+```bash
+PYTHONPATH=. .venv/Scripts/python.exe ../visualize_NNs_VC_/visualize_cnn_diagnostics.py \
+    --model models/latest/ppo_defend_the_line.zip --env defend_the_line --agent-plays \
+    --warmup-steps 30 --seed 0 --technique deconv occlusion saliency --out-dir docs/cnn_vision/defend_the_line
+```
+
+`--env` takes any scenario key (`basic`, `deadly_corridor`, `health_gathering`, ...). `--warmup-steps` sets how far into the episode the frame is captured. Settings used above: basic 4, defend_the_line 30, deadly_corridor 8, all with `--seed 0`. With the same seed and model, a re-run captures the same frame (checked on defend_the_line); a newer model checkpoint plays differently and so captures a different frame.
+
 ## Setup
 
 Requires a project-local virtual environment (do not use a global Python install for this).
