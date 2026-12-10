@@ -17,7 +17,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--map", default="E1M1", help="E1M1..E4M9 or MAP01..MAP32")
     parser.add_argument("--skill", type=int, default=3, help="Doom skill 1-5")
-    args = parser.parse_args()
+    # parse_known_args: leaves --episodes for train_common.run_watch to read.
+    args, _ = parser.parse_known_args()
 
     map_id = args.map.upper()
     run_watch(

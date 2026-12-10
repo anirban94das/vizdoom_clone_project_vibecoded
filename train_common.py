@@ -255,28 +255,74 @@ def run_watch(
     model_path: str | Path,
     env_kwargs: dict | None = None,
     n_stack: int = 4,
+    max_episodes: int | None = None,
 ) -> None:
     """The whole watch loop: single visible env (DummyVecEnv, its own window),
     reload the scenario's fixed model file before every episode so behavior
-    updates live while training overwrites that file in place."""
+    updates live while training overwrites that file in place.
+
+    Prints a one-line scoreboard per episode. Loops forever unless
+    max_episodes is given - or, when it isn't, an `--episodes N` flag is on
+    the command line (parsed here with parse_known_args, so every
+    scenarios/watch_agent_*.py accepts it without its own argparse). After N
+    episodes it prints a `[watch done]` summary line (parsed by
+    scenarios/watch_all.py), closes the window and returns, which is what
+    lets watch_all.py / train_ui.py's "Watch All..." step through levels."""
+    if max_episodes is None:
+        flag_parser = argparse.ArgumentParser(add_help=False)
+        flag_parser.add_argument("--episodes", type=int, default=None)
+        max_episodes = flag_parser.parse_known_args()[0].episodes
+    if max_episodes is not None and max_episodes < 1:
+        raise ValueError(f"--episodes must be >= 1, got {max_episodes}")
+
     model_path = Path(model_path)
     vec_env = DummyVecEnv([lambda: make_env_fn(render_mode="human", **(env_kwargs or {}))])
     if n_stack > 1:
         vec_env = VecFrameStack(vec_env, n_stack=n_stack)
 
-    while True:
-        if not model_path.exists():
-            raise FileNotFoundError(
-                f"{model_path} not found yet — wait for training to hit its "
-                "first save_freq interval."
-            )
-        print(f"Loading {model_path}")
-        model = PPO.load(model_path, env=vec_env, device="cuda")
+    total = f"/{max_episodes}" if max_episodes else ""
+    rewards: list[float] = []
+    credited: list[float] = []
+    try:
+        while max_episodes is None or len(rewards) < max_episodes:
+            if not model_path.exists():
+                raise FileNotFoundError(
+                    f"{model_path} not found yet — wait for training to hit its "
+                    "first save_freq interval."
+                )
+            print(f"Loading {model_path}", flush=True)
+            model = PPO.load(model_path, env=vec_env, device="cuda")
 
-        obs = vec_env.reset()
-        done = False
-        while not done:
-            action, _ = model.predict(obs, deterministic=True)
-            obs, _, dones, _ = vec_env.step(action)
-            done = dones[0]
-            time.sleep(1 / 35)  # ViZDoom's native tic rate, for human-watchable speed
+            obs = vec_env.reset()
+            done = False
+            ep_reward = 0.0
+            stats: dict = {}
+            while not done:
+                action, _ = model.predict(obs, deterministic=True)
+                obs, reward, dones, infos = vec_env.step(action)
+                ep_reward += float(reward[0])
+                done = dones[0]
+                if done:
+                    stats = infos[0].get("episode_stats", {})
+                time.sleep(1 / 35)  # ViZDoom's native tic rate, for human-watchable speed
+
+            rewards.append(ep_reward)
+            credited.append(float(stats.get("credited_kills", 0)))
+            # Reward is the *shaped* one: the watch env uses the scenario's
+            # default shaping, same as training.
+            print(
+                f"[episode {len(rewards)}{total}] reward {ep_reward:.1f} (shaped) | "
+                f"kills {stats.get('kills', 0):.0f} (credited {stats.get('credited_kills', 0):.0f}) | "
+                f"hits {stats.get('hits', 0):.0f} | "
+                f"dmg taken {stats.get('damage_taken', 0):.0f} | "
+                f"cells {stats.get('cells_explored', 0)}",
+                flush=True,
+            )
+        print(
+            f"[watch done] {model_path}: avg reward {sum(rewards) / len(rewards):.1f} "
+            f"avg credited kills {sum(credited) / len(credited):.1f} "
+            f"over {len(rewards)} episodes",
+            flush=True,
+        )
+    finally:
+        vec_env.close()

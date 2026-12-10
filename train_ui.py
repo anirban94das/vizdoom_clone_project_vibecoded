@@ -29,6 +29,13 @@ typed into the Reward shaping fields, and advances to the next level
 automatically when the previous one's subprocess exits. See
 _start_auto_train / _advance_auto_train.
 
+"Watch All..." is the watching counterpart: pick levels that have a saved
+model and watch each for N episodes back-to-back (watch_agent_*.py
+--episodes N, one subprocess per level, in the watch slot so it can run
+alongside training). Next Level skips ahead; Stop Watching ends the
+playlist. See _start_watch_all / _advance_watch_all, and
+scenarios/watch_all.py for the same thing from the terminal.
+
 Run with: .venv\\Scripts\\python.exe train_ui.py
 """
 
@@ -340,6 +347,10 @@ class TrainingLauncher(tk.Tk):
         self.visualize_busy = False  # True while _render_cnn's background thread runs
         self.auto_train_queue: list[str] = []  # remaining levels, next up first
         self.auto_train_active = False
+        self.watch_queue: list[str] = []  # Watch All: remaining levels, next up first
+        self.watch_all_active = False
+        self.watch_all_episodes = 3
+        self.watch_all_total = 0  # playlist length, for the "(2/5)" status
         self.output_queue: queue.Queue[str] = queue.Queue()
         self.viz_image: tk.PhotoImage | None = None  # kept alive; Tk drops GC'd images
         self._last_viz_result: tuple[str | None, Path] | None = None  # (error, out_path)
@@ -431,6 +442,23 @@ class TrainingLauncher(tk.Tk):
             top, text="Stop Watching", command=self._stop_watching, state="disabled"
         )
         self.stop_watch_button.pack(side="left", padx=4)
+
+        self.watch_all_button = ttk.Button(
+            top, text="Watch All...", command=self._open_watch_all_dialog
+        )
+        self.watch_all_button.pack(side="left", padx=4)
+        Tooltip(
+            self.watch_all_button,
+            "Pick levels with a trained model and watch the agent play each "
+            "one for N episodes, back-to-back - a one-line score per episode "
+            "goes to the log. Next Level skips ahead; Stop Watching ends the "
+            "playlist. Single-process, so it can run alongside training.",
+        )
+
+        self.next_level_button = ttk.Button(
+            top, text="Next Level", command=self._next_watch_level, state="disabled"
+        )
+        self.next_level_button.pack(side="left", padx=4)
 
         self.visualize_button = ttk.Button(
             top, text="Visualize Model", command=self._start_visualize
@@ -706,8 +734,40 @@ class TrainingLauncher(tk.Tk):
             justify="left",
         ).pack(anchor="w", padx=10, pady=(10, 6))
 
-        canvas = tk.Canvas(win, borderwidth=0, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
+        # Packed before the checklist so it stays visible at the bottom.
+        button_row = ttk.Frame(win, padding=10)
+        button_row.pack(side="bottom", fill="x")
+
+        level_vars = self._build_level_checklist(
+            win,
+            checked_fn=lambda has_model: not has_model,
+            label_fn=lambda has_model: "  (model exists)" if has_model else "",
+        )
+
+        def _start() -> None:
+            selected = [level for level in LEVELS if level_vars[level].get()]
+            if not selected:
+                messagebox.showerror("Nothing selected", "Pick at least one level.")
+                return
+            win.destroy()
+            self._start_auto_train(selected)
+
+        ttk.Button(button_row, text="Start Queue", command=_start).pack(side="right")
+        ttk.Button(button_row, text="Cancel", command=win.destroy).pack(side="right", padx=6)
+
+    def _build_level_checklist(
+        self,
+        parent: tk.Misc,
+        checked_fn,
+        label_fn,
+        enabled_fn=lambda has_model: True,
+    ) -> dict[str, tk.BooleanVar]:
+        """Scrollable one-checkbox-per-level list shared by the Auto-Train and
+        Watch All dialogs. Each callback gets whether that level has a saved
+        model under models/latest/: checked_fn -> initial tick, label_fn ->
+        suffix after the level name, enabled_fn -> whether it's selectable."""
+        canvas = tk.Canvas(parent, borderwidth=0, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
         inner = ttk.Frame(canvas, padding=(10, 0))
         inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.create_window((0, 0), window=inner, anchor="nw")
@@ -719,23 +779,16 @@ class TrainingLauncher(tk.Tk):
         level_vars: dict[str, tk.BooleanVar] = {}
         for level in LEVELS:
             has_model = (PROJECT_ROOT / MODEL_PATHS[level]).exists()
-            var = tk.BooleanVar(value=not has_model)
+            enabled = enabled_fn(has_model)
+            var = tk.BooleanVar(value=checked_fn(has_model) and enabled)
             level_vars[level] = var
-            text = level + ("  (model exists)" if has_model else "")
-            ttk.Checkbutton(inner, text=text, variable=var).pack(anchor="w", pady=2)
-
-        def _start() -> None:
-            selected = [level for level in LEVELS if level_vars[level].get()]
-            if not selected:
-                messagebox.showerror("Nothing selected", "Pick at least one level.")
-                return
-            win.destroy()
-            self._start_auto_train(selected)
-
-        button_row = ttk.Frame(win, padding=10)
-        button_row.pack(fill="x")
-        ttk.Button(button_row, text="Start Queue", command=_start).pack(side="right")
-        ttk.Button(button_row, text="Cancel", command=win.destroy).pack(side="right", padx=6)
+            ttk.Checkbutton(
+                inner,
+                text=level + label_fn(has_model),
+                variable=var,
+                state="normal" if enabled else "disabled",
+            ).pack(anchor="w", pady=2)
+        return level_vars
 
     def _start_auto_train(self, levels: list[str]) -> None:
         self.auto_train_queue = levels
@@ -777,16 +830,21 @@ class TrainingLauncher(tk.Tk):
         if self.process is not None:
             self._stop_training()
 
-    def _start_watching(self) -> None:
+    def _start_watching(
+        self, level: str | None = None, extra_args: list[str] | None = None
+    ) -> None:
         """Launch watch_agent_*.py for the selected level as a foreground
         subprocess — it opens its own visible ViZDoom window and reloads
         that scenario's models/latest/*.zip before every episode, so it can
-        run alongside (or independently of) training to show live behavior."""
+        run alongside (or independently of) training to show live behavior.
+        Watch All passes its own level (leaving the dropdown and reward fields
+        alone - training may be using them) plus extra_args=["--episodes", N]
+        so the process exits on its own and the playlist can advance."""
         if self.watch_process is not None:
             return
 
-        level = self.level_var.get()
-        command = [self.python_exe, *WATCH_SCRIPTS[level]]
+        level = level or self.level_var.get()
+        command = [self.python_exe, *WATCH_SCRIPTS[level], *(extra_args or [])]
         self._append_log(f"$ {' '.join(command)}\n")
 
         self.watch_process = subprocess.Popen(
@@ -801,6 +859,8 @@ class TrainingLauncher(tk.Tk):
         threading.Thread(target=self._read_watch_process_output, daemon=True).start()
 
         self.stop_watch_button.configure(state="normal")
+        self.watch_button.configure(state="disabled")
+        self.watch_all_button.configure(state="disabled")
         self.watch_status_var.set(f"Watching: {level}")
 
     def _read_watch_process_output(self) -> None:
@@ -815,15 +875,122 @@ class TrainingLauncher(tk.Tk):
         self.watch_process = None
         self.stop_watch_button.configure(state="disabled")
         self.watch_status_var.set("")
+        if self.watch_all_active:
+            self._advance_watch_all()
+        else:
+            self.watch_button.configure(state="normal")
+            self.watch_all_button.configure(state="normal")
+
+    def _open_watch_all_dialog(self) -> None:
+        """Watch All... : pick which levels to watch back-to-back and how many
+        episodes each. Only levels with a saved model are selectable (all of
+        them checked by default) - there's nothing to watch otherwise."""
+        if self.watch_process is not None:
+            messagebox.showerror("Busy", "Stop the current watch before starting Watch All.")
+            return
+
+        win = tk.Toplevel(self)
+        win.title("Watch All Levels")
+        win.geometry("380x560")
+
+        ttk.Label(
+            win,
+            text="Watch the agent play each selected level in order, for N "
+            "episodes each, in its own ViZDoom window. Next Level skips "
+            "ahead; Stop Watching ends the playlist.",
+            wraplength=350,
+            justify="left",
+        ).pack(anchor="w", padx=10, pady=(10, 6))
+
+        button_row = ttk.Frame(win, padding=10)
+        button_row.pack(side="bottom", fill="x")
+        ttk.Label(button_row, text="Episodes per level:").pack(side="left")
+        episodes_var = tk.StringVar(value=str(self.watch_all_episodes))
+        ttk.Entry(button_row, textvariable=episodes_var, width=5).pack(side="left", padx=(4, 0))
+
+        level_vars = self._build_level_checklist(
+            win,
+            checked_fn=lambda has_model: True,
+            label_fn=lambda has_model: "" if has_model else "  (no model yet)",
+            enabled_fn=lambda has_model: has_model,
+        )
+
+        def _start() -> None:
+            raw = episodes_var.get()
+            try:
+                episodes = int(raw)
+                if episodes <= 0:
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror("Invalid episodes", f"{raw!r} must be a positive integer.")
+                return
+            selected = [level for level in LEVELS if level_vars[level].get()]
+            if not selected:
+                messagebox.showerror("Nothing selected", "Pick at least one level with a model.")
+                return
+            win.destroy()
+            self._start_watch_all(selected, episodes)
+
+        ttk.Button(button_row, text="Start", command=_start).pack(side="right")
+        ttk.Button(button_row, text="Cancel", command=win.destroy).pack(side="right", padx=6)
+
+    def _start_watch_all(self, levels: list[str], episodes: int) -> None:
+        self.watch_queue = levels
+        self.watch_all_active = True
+        self.watch_all_episodes = episodes
+        self.watch_all_total = len(levels)
+        self.next_level_button.configure(state="normal")
+        self._append_log(
+            f"\n[watch-all] {len(levels)} levels x {episodes} episodes: {', '.join(levels)}\n"
+        )
+        self._advance_watch_all()
+
+    def _advance_watch_all(self) -> None:
+        """Pops the next level and starts it via _start_watching with
+        --episodes, so it shares the single watch slot/log. Called once to
+        kick off the playlist and again from _on_watch_process_done each time
+        a level's watch process exits (finished, skipped, or crashed)."""
+        if not self.watch_queue:
+            self._append_log("\n[watch-all] playlist complete.\n")
+            self._end_watch_all()
+            return
+
+        level = self.watch_queue.pop(0)
+        position = self.watch_all_total - len(self.watch_queue)
+        self._append_log(f"\n[watch-all] ({position}/{self.watch_all_total}) {level}\n")
+        self._start_watching(level, extra_args=["--episodes", str(self.watch_all_episodes)])
+        self.watch_status_var.set(f"Watch All: {level} ({position}/{self.watch_all_total})")
+
+    def _end_watch_all(self) -> None:
+        self.watch_queue = []
+        self.watch_all_active = False
+        self.next_level_button.configure(state="disabled")
+        if self.watch_process is None:
+            self.watch_button.configure(state="normal")
+            self.watch_all_button.configure(state="normal")
+
+    def _next_watch_level(self) -> None:
+        """Kill the current level's watch; _on_watch_process_done advances."""
+        if self.watch_all_active and self.watch_process is not None:
+            self._append_log("\n[watch-all] skipping to next level\n")
+            self._kill_watch_process()
 
     def _stop_watching(self) -> None:
+        if self.watch_process is None:
+            return
+        if self.watch_all_active:
+            self._append_log("\n[watch-all] stopped - playlist cleared.\n")
+            self._end_watch_all()  # clear first so the exit doesn't advance
+        self._kill_watch_process()
+        self._append_log("\n[stop watching requested]\n")
+
+    def _kill_watch_process(self) -> None:
         if self.watch_process is None:
             return
         subprocess.run(
             ["taskkill", "/F", "/T", "/PID", str(self.watch_process.pid)],
             capture_output=True,
         )
-        self._append_log("\n[stop watching requested]\n")
 
     def _start_visualize(self) -> None:
         """Render the selected level's saved model architecture — the actual
