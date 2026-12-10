@@ -151,7 +151,8 @@ KNOBS_PER_ROW = 5
 # Hover text for each knob, one sentence pulled from that wrapper's docstring
 # in envs/common.py so this stays a faithful summary rather than a guess.
 KNOB_DESCRIPTIONS = {
-    "kill_reward_bonus": "Reward added each time KILLCOUNT increases (per kill). "
+    "kill_reward_bonus": "Reward added per kill the agent caused (KILLCOUNT increase within "
+    "~1 s of the agent dealing damage - monster infighting kills don't count). "
     "Makes killing enemies an explicit incentive on scenarios that don't score it directly.",
     "hit_reward_bonus": "Reward added each time HITCOUNT increases - fires on every "
     "successful hit landed on an enemy, not just kills, so it's denser signal leading up to a kill.",

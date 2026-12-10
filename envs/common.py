@@ -34,27 +34,74 @@ class ScreenOnlyObservation(gym.ObservationWrapper):
         return obs["screen"]
 
 
+KILL_CREDIT_WINDOW = 8  # agent steps (= 32 tics ~ 0.9 s at frame_skip 4)
+
+
+class KillCreditTracker:
+    """Counts only the kills the agent plausibly caused.
+
+    KILLCOUNT is Doom's level-wide kill tally: it also goes up when monsters
+    kill each other (infighting). In deadly_corridor the enemies line both
+    walls and shoot across the corridor, so a policy that never fires still
+    collected kill bonuses just by running through the crossfire - and did
+    learn exactly that (0% ATTACK, ~1 kill/episode, HITCOUNT always 0).
+
+    A KILLCOUNT increment is credited only if the player's DAMAGECOUNT rose
+    within the last `window` agent steps (including this one). Damage is
+    registered on impact, so slow projectiles (predict_position's rocket)
+    still credit on the tic they land. Known false positive: the agent
+    damaging one monster while another dies to infighting inside the window -
+    rare, and still requires the agent to be shooting something."""
+
+    def __init__(self, window: int = KILL_CREDIT_WINDOW):
+        self.window = window
+        self.credited = 0
+        self._last_kills = 0.0
+        self._last_damage = 0.0
+        self._steps_since_damage = window + 1
+
+    def reset(self, game) -> None:
+        self.credited = 0
+        self._last_kills = game.get_game_variable(vzd.GameVariable.KILLCOUNT)
+        self._last_damage = game.get_game_variable(vzd.GameVariable.DAMAGECOUNT)
+        self._steps_since_damage = self.window + 1
+
+    def update(self, game) -> int:
+        """Call once per agent step; returns the number of newly credited kills."""
+        kills = game.get_game_variable(vzd.GameVariable.KILLCOUNT)
+        damage = game.get_game_variable(vzd.GameVariable.DAMAGECOUNT)
+        if damage > self._last_damage:
+            self._steps_since_damage = 0
+        else:
+            self._steps_since_damage += 1
+        new_kills = max(0, int(kills - self._last_kills))
+        self._last_kills, self._last_damage = kills, damage
+        credited = new_kills if self._steps_since_damage <= self.window else 0
+        self.credited += credited
+        return credited
+
+
 class KillRewardBonus(gym.Wrapper):
     """Adds bonus_per_kill on top of the scenario's built-in reward for each
-    KILLCOUNT increment. Scenarios like deadly_corridor score distance-to-goal
-    and death_penalty but not kills directly, so this makes killing enemies an
-    explicit incentive rather than a side-effect of survival."""
+    kill the agent caused (see KillCreditTracker - raw KILLCOUNT would also
+    pay out for monster infighting). Scenarios like deadly_corridor score
+    distance-to-goal and death_penalty but not kills directly, so this makes
+    killing enemies an explicit incentive rather than a side-effect of
+    survival."""
 
     def __init__(self, env: gym.Env, bonus_per_kill: float):
         super().__init__(env)
         self.bonus_per_kill = bonus_per_kill
-        self._last_kills = 0.0
+        self._tracker = KillCreditTracker()
 
     def reset(self, **kwargs):
         obs, info = self.env.reset(**kwargs)
-        self._last_kills = self.unwrapped.game.get_game_variable(vzd.GameVariable.KILLCOUNT)
+        self._tracker.reset(self.unwrapped.game)
         return obs, info
 
     def step(self, action):
         obs, reward, terminated, truncated, info = self.env.step(action)
-        kills = self.unwrapped.game.get_game_variable(vzd.GameVariable.KILLCOUNT)
-        reward += (kills - self._last_kills) * self.bonus_per_kill
-        self._last_kills = kills
+        reward += self._tracker.update(self.unwrapped.game) * self.bonus_per_kill
         return obs, reward, terminated, truncated, info
 
 
@@ -135,6 +182,7 @@ class EpisodeStatsWrapper(gym.Wrapper):
         self._owned_at_reset: set[int] = set()
         self._damage_dealt_at_reset = 0.0
         self._damage_taken_at_reset = 0.0
+        self._kill_credit = KillCreditTracker()
 
     def _cell(self) -> tuple[int, int]:
         game = self.unwrapped.game
@@ -153,15 +201,21 @@ class EpisodeStatsWrapper(gym.Wrapper):
         self._owned_at_reset = self._owned_weapons()
         self._damage_dealt_at_reset = game.get_game_variable(vzd.GameVariable.DAMAGECOUNT)
         self._damage_taken_at_reset = game.get_game_variable(vzd.GameVariable.DAMAGE_TAKEN)
+        self._kill_credit.reset(game)
         return obs, info
 
     def step(self, action):
         obs, reward, terminated, truncated, info = self.env.step(action)
         self._visited.add(self._cell())
+        self._kill_credit.update(self.unwrapped.game)
         if terminated or truncated:
             game = self.unwrapped.game
             info["episode_stats"] = {
+                # Raw level tally, infighting included - kept for continuity
+                # with older history lines. credited_kills is what
+                # KillRewardBonus actually pays for.
                 "kills": game.get_game_variable(vzd.GameVariable.KILLCOUNT),
+                "credited_kills": self._kill_credit.credited,
                 "hits": game.get_game_variable(vzd.GameVariable.HITCOUNT),
                 "damage_dealt": game.get_game_variable(vzd.GameVariable.DAMAGECOUNT) - self._damage_dealt_at_reset,
                 "damage_taken": game.get_game_variable(vzd.GameVariable.DAMAGE_TAKEN) - self._damage_taken_at_reset,

@@ -48,6 +48,7 @@ class EpisodeRecapCallback(BaseCallback):
     STAT_KEYS = (
         "reward",
         "kills",
+        "credited_kills",
         "hits",
         "damage_dealt",
         "damage_taken",
@@ -70,6 +71,7 @@ class EpisodeRecapCallback(BaseCallback):
                     {
                         "reward": episode["r"],
                         "kills": stats["kills"],
+                        "credited_kills": stats["credited_kills"],
                         "hits": stats["hits"],
                         "damage_dealt": stats["damage_dealt"],
                         "damage_taken": stats["damage_taken"],
@@ -81,6 +83,7 @@ class EpisodeRecapCallback(BaseCallback):
                 # rollout/ep_rew_mean and resets after each logger dump,
                 # instead of only showing the last episode's value.
                 self.logger.record_mean("rollout/ep_kills_mean", stats["kills"])
+                self.logger.record_mean("rollout/ep_credited_kills_mean", stats["credited_kills"])
                 self.logger.record_mean("rollout/ep_hits_mean", stats["hits"])
         return True
 
