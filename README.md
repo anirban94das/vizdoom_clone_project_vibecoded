@@ -46,7 +46,7 @@ The more general Zeiler & Fergus (2014) style CNN-diagnostics toolkit (deconvnet
 
 ### What the CNN sees
 
-Images from the trained models, made with the Zeiler & Fergus (2014) techniques described in [`VISUALIZING_WHAT_THE_CNN_SEES.md`](VISUALIZING_WHAT_THE_CNN_SEES.md). For each one, the **agent itself played** the level up to that frame (`--agent-plays`), so it's a situation the agent actually reaches.
+Images from the trained models, made with the Zeiler & Fergus (2014) techniques described in [`VISUALIZING_WHAT_THE_CNN_SEES.md`](VISUALIZING_WHAT_THE_CNN_SEES.md). For each one, the **agent itself played** the level up to that frame, so it's a situation the agent actually reaches.
 
 How to read them:
 - **Occlusion sensitivity:** a grey 12×12 patch is slid across the frame, and each panel shows how much one action's probability drops when that spot is hidden. **Red = hiding this spot lowers that action's probability**, i.e. the decision depends on it. The last panel does the same for the value estimate (how much reward the agent expects).
@@ -68,15 +68,20 @@ How to read them:
 
 Each `docs/cnn_vision/<level>/` folder also holds a layer-3 deconvnet reconstruction (`deconv_layer2_ch*.png`). It shows which input pixels drive that layer's most active feature map.
 
-To regenerate (the script lives in the sibling `visualize_NNs_VC_` project; run it from this repo's root so it can import `envs/`):
+To regenerate, run `visualize_cnn_vision.py` from the repo root:
 
-```bash
-PYTHONPATH=. .venv/Scripts/python.exe ../visualize_NNs_VC_/visualize_cnn_diagnostics.py \
-    --model models/latest/ppo_defend_the_line.zip --env defend_the_line --agent-plays \
-    --warmup-steps 30 --seed 0 --technique deconv occlusion saliency --out-dir docs/cnn_vision/defend_the_line
+```powershell
+python visualize_cnn_vision.py --scenario basic --warmup-steps 4
+python visualize_cnn_vision.py --scenario defend_the_line --warmup-steps 30
+python visualize_cnn_vision.py --scenario deadly_corridor --warmup-steps 8
 ```
 
-`--env` takes any scenario key (`basic`, `deadly_corridor`, `health_gathering`, ...). `--warmup-steps` sets how far into the episode the frame is captured. Settings used above: basic 4, defend_the_line 30, deadly_corridor 8, all with `--seed 0`. With the same seed and model, a re-run captures the same frame (checked on defend_the_line); a newer model checkpoint plays differently and so captures a different frame.
+It writes to `docs/cnn_vision/<scenario>/` and prints which action the agent picks on that frame.
+- **`--scenario`** takes any scenario key (`basic`, `defend_the_line`, `health_gathering`, ..., or `doom_<MAP>`), the same keys as `export_model.py`.
+- **`--warmup-steps`** sets how many steps the agent plays before the frame is captured.
+- **Reproducibility:** with the same `--seed` (default 0) and the same model, a re-run gives the same frame. A newer model checkpoint plays differently, so it captures a different frame.
+
+**This needs the separate [`visualize_NNs_VC`](https://github.com/anirban94das/visualize_NNs_VC) project**, which holds the actual implementations of the techniques. Clone it next to this repo (as `../visualize_NNs_VC_`), or point `--viz-repo` / the `VISUALIZE_NNS_REPO` environment variable at it. `visualize_cnn_vision.py` only loads and calls that project's `visualize_cnn_diagnostics.py`, unmodified. All the DOOM-specific parts live on this side: finding the scenario's model, letting the agent play to the frame, and naming the buttons.
 
 ## Setup
 
@@ -261,6 +266,11 @@ ablation.py                       Reward-shaping ablation harness: runs one
                                    unshaped eval score (models/ablation/,
                                    logs/ablation_history.jsonl - sandboxed
                                    away from real training state)
+visualize_cnn_vision.py           "What the CNN sees" images (occlusion,
+                                   saliency, deconvnet) for a trained model;
+                                   uses the separate visualize_NNs_VC project
+docs/cnn_vision/                  Committed output of the above, shown in
+                                   the "What the CNN sees" section
 viz_renders/                      Gitignored output of train_ui.py's
                                    Visualize Model button (regenerated on click)
 setup_env.sh / setup_env.bat      Bootstrap .venv + pip install from scratch

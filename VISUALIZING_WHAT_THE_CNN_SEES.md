@@ -84,29 +84,36 @@ These are things to look for, not results yet:
 
 ---
 
-## Tools that already exist
+## Tools
 
-This repo itself only keeps the architecture diagram (the UI's **Visualize Model** button). The Zeiler & Fergus tooling lives in the separate project `E:\Code_Base\visualize_NNs_VC_\`:
+The two projects stay separate.
+
+**The techniques** live in the separate project `visualize_NNs_VC_` (`E:\Code_Base\visualize_NNs_VC_\`, [GitHub](https://github.com/anirban94das/visualize_NNs_VC)):
 
 | Script | What it does |
 |---|---|
-| `visualize_cnn_diagnostics.py` | Deconvnet reconstruction (incl. top-k strongest activations), occlusion sensitivity for each action's probability and the value estimate, and vanilla/guided saliency, all for this project's `CnnPolicy` |
+| `visualize_cnn_diagnostics.py` | Deconvnet reconstruction (incl. top-k strongest activations), occlusion sensitivity for each action's probability and the value estimate, and vanilla/guided saliency, for an SB3 NatureCNN `CnnPolicy` |
 | `zf_viz.py` | From-scratch reimplementation of the same three techniques; documented in that project's `README_zf_viz.md` |
 
-**`visualize_cnn_diagnostics.py` is verified working against the current code (2026-12-11)** and was extended for this:
-- **`--env <key>`** now accepts any scenario (it imports `envs/<key>_env.py`), not just `basic`/`deadly_corridor`.
-- **`--agent-plays`** lets the trained agent choose actions while frames are captured, instead of random play, so the frame is a situation the agent actually reaches.
-- **`--warmup-steps N`** sets how far into the episode the frame is taken.
-- **Panels and titles** show button names (`ATTACK`, `MOVE_LEFT`, ...) instead of "action 3".
+**The DOOM side** is `visualize_cnn_vision.py` in this repo. It loads `visualize_cnn_diagnostics.py` by file path, without modifying or copying it, and calls its functions:
+- `build_from_saved_model`
+- `deconv_reconstruct` / `plot_deconv`
+- `occlusion_sensitivity` / `plot_occlusion`
+- `saliency_map` / `plot_saliency`
 
-Run it from this repo's root so it can import `envs/`. With the same seed and model, the captured frame is reproducible:
-```bash
-PYTHONPATH=. .venv/Scripts/python.exe ../visualize_NNs_VC_/visualize_cnn_diagnostics.py \
-    --model models/latest/ppo_basic.zip --env basic --agent-plays --seed 0 \
-    --technique deconv occlusion saliency --out-dir docs/cnn_vision/basic
+It adds only what that project can't know about:
+- **Scenario lookup:** any scenario key, or `doom_<MAP>`, resolves to its env and its `models/latest/` file.
+- **The agent plays to the frame:** for `--warmup-steps N` steps, so the frame is a situation it actually reaches rather than a random one.
+- **Button names:** `ATTACK`, `MOVE_LEFT`, ... in the plots instead of "action 3".
+
+```powershell
+python visualize_cnn_vision.py --scenario defend_the_line --warmup-steps 30          # -> docs/cnn_vision/defend_the_line/
+python visualize_cnn_vision.py --scenario basic --technique occlusion saliency guided
 ```
 
-`zf_viz.py` was not re-checked (its `--live` only offers `basic`/`deadly_corridor`).
+The other project is found via `--viz-repo`, then the `VISUALIZE_NNS_REPO` environment variable, then the sibling folder `../visualize_NNs_VC_`. With the same seed and model, the captured frame is reproducible. Verified 2026-12-11: the occlusion and deconv images it produces are pixel-identical to an earlier run on the same frames.
+
+`zf_viz.py` isn't used by this repo and wasn't re-checked.
 
 ### First results
 
