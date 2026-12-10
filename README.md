@@ -10,8 +10,14 @@ The agent is a CNN policy trained with **PPO** (via `stable-baselines3`) directl
 
 All 12 single-player scenarios and full-game levels are **implemented**; training progress varies per scenario:
 
-- **Trained and performing well:** `basic` (single room, one monster), `deadly_corridor` (baseline run climbed `ep_rew_mean` from -88 to +151 over 950k steps; the reward-shaped version warm-started from it is the current default).
-- **Implemented, training in progress / not yet run:** `defend_the_center`, `defend_the_line`, `health_gathering`, `health_gathering_supreme`, `my_way_home`, `predict_position`, `take_cover`, plus the basic variants `simpler_basic`, `rocket_basic`, and `basic_audio` (screen+sound observation — needs a working OpenAL device, untested).
+- **Trained and performing well:** `basic` (single room, one monster).
+- **Trained, with caveats:**
+  - `defend_the_line`: ~200k+ steps, about 11 real kills per episode. It shoots, but its score plateaued after ~100k steps and it still dies every episode.
+  - `deadly_corridor`: the baseline run climbed `ep_rew_mean` from -88 to +151 over 950k steps. The reward-shaped follow-up, however, learned to **never shoot** — it farmed kill bonuses from monsters killing each other (see Known gotchas). The bonus is fixed; that model still needs retraining from the baseline.
+  - `simpler_basic` and `rocket_basic` have saved models that haven't been evaluated yet.
+- **Implemented, not yet trained:** `defend_the_center`, `health_gathering`, `health_gathering_supreme`, `my_way_home`, `predict_position`, `take_cover`, and `basic_audio` (screen+sound observation — needs a working OpenAL device, untested).
+
+`python scenarios/watch_all.py --list` shows which levels currently have a model.
 - **Full DOOM / DOOM II levels:** any map (`E1M1`..`E4M9`, `MAP01`..`MAP32`) at any skill via `scenarios/train_doom_level.py --map`. Works out of the box with the Freedoom WADs bundled with `vizdoom`; auto-detects a real `doom.wad`/`doom2.wad` dropped into `wads/` (see `wads/README.md`) if you own the games.
 
 ### Reward shaping
@@ -20,7 +26,7 @@ Most scenario `.cfg`s score only a sliver of what good play looks like (deadly_c
 
 | Bonus | What it rewards | Example defaults |
 |---|---|---|
-| `kill_reward_bonus` | Each `KILLCOUNT` increment | 20 (combat scenarios), 100 (`predict_position` — one shot/episode) |
+| `kill_reward_bonus` | Each kill the agent caused: a `KILLCOUNT` increment within ~1 s of the agent dealing damage (monster infighting doesn't count) | 20 (combat scenarios), 100 (`predict_position` — one shot/episode) |
 | `hit_reward_bonus` | Each `HITCOUNT` increment (landing a shot, not just a kill) | 5, or 25 for `predict_position` |
 | `exploration_bonus_per_cell` | First visit to each discretized position cell per episode | 1.0 (`deadly_corridor`, `my_way_home`, full levels) |
 | `weapon_pickup_bonus` | First acquisition of each `WEAPON0`–`9` slot per episode | 15 (`deadly_corridor`, full levels) |
@@ -73,6 +79,9 @@ A small Tkinter UI wraps everything below — pick any of the 14 levels, tweak r
 
 Beyond Start/Stop Training and Watch Agent:
 
+- **Watch All...** opens a checklist of the levels that have a trained model (all ticked by default; untrained levels are greyed out) and an "Episodes per level" field (default 3). It then plays each level in turn in its own window, printing a one-line score per episode to the log. **Next Level** skips ahead; **Stop Watching** ends the playlist. It only uses the watch slot, so it can run while training.
+- **Auto-Train...** trains a checklist of levels back-to-back, one at a time, each with its own default reward shaping.
+
 - **Run Ablation** / **Stop Ablation** (with a "Timesteps per knob-set" field, default 20000) runs `ablation.py`'s default `no_shaping` vs. `scenario_defaults` comparison for the selected level and prints the table to the log. Shares the Start Training / Stop slot — it also spawns `N_ENVS` `SubprocVecEnv` workers, so it can't run alongside a real training run (or another ablation run) from this window. Stop Ablation only enables during an ablation run (the top-row Stop button works for either).
 - **Visualize Model** renders the selected level's saved policy architecture as a PNG and shows it inline next to the log.
 - **Export Model** saves the selected level's current model to a file of your choosing — a normal SB3 `.zip` with scenario/timestamp/version metadata embedded, still directly loadable with `PPO.load`.
@@ -80,7 +89,7 @@ Beyond Start/Stop Training and Watch Agent:
 
 ### Training recap
 
-Every training run (CLI or via `train_ui.py`) ends with a printed recap comparing the first ~20 episodes of that run against the last ~20 — reward, kills, hits, damage, cells explored, weapons picked up — e.g.:
+Every training run (CLI or via `train_ui.py`) ends with a printed recap comparing the first ~20 episodes of that run against the last ~20 — reward, kills, credited kills, hits, damage, cells explored, weapons picked up — e.g. (`kills` is the game's raw tally, including monsters killed by other monsters; `credited_kills` counts only kills the agent caused):
 
 ```
 [recap] ppo_basic - 94 episodes this run (first 20 vs last 20, 4096 cumulative timesteps):
@@ -127,6 +136,17 @@ Watch the agent actually play, live, in a second terminal (reloads the latest sa
 python scenarios/watch_agent.py                          # basic.wad
 python scenarios/watch_agent_deadly_corridor.py          # (etc.)
 python scenarios/watch_agent_doom_level.py --map E1M1    # full levels take --map/--skill
+python scenarios/watch_agent_defend_the_line.py --episodes 3   # stop after N episodes
+```
+
+Each episode prints a one-line score, e.g. `[episode 2/3] reward 357.0 (shaped) | kills 13 (credited 13) | hits 17 | dmg taken 105 | cells 2`.
+
+Watch every trained level back-to-back (the same thing as the UI's **Watch All...**). Levels without a model are skipped, and a summary table prints at the end:
+
+```powershell
+python scenarios/watch_all.py --episodes 3
+python scenarios/watch_all.py --levels "Basic,Defend the Line"   # names as in the UI dropdown
+python scenarios/watch_all.py --list                             # which levels have a model
 ```
 
 Export / import a trained model (what the UI buttons run):
@@ -184,8 +204,12 @@ scenarios/train_doom_level.py     Same, parameterized by --map/--skill; one
                                    model per map (ppo_doom_<MAP>.zip)
 scenarios/watch_agent*.py         Reloads that scenario's models/latest/ file
                                    before each episode, renders live gameplay
+                                   (--episodes N to stop after N)
+scenarios/watch_all.py            Watch playlist: every trained level in turn,
+                                   N episodes each, summary table at the end
 train_ui.py                       Tkinter launcher (repo root) — all 14 levels,
-                                   reward knobs, train/watch/visualize/exp/imp
+                                   reward knobs, train/watch/visualize/exp/imp,
+                                   Auto-Train and Watch All playlists
 model_io.py                       Export/import logic: metadata embedded in
                                    the SB3 zip, scenario-tag validation,
                                    automatic backups to models/backups/
@@ -238,6 +262,7 @@ configs/                          Auto-generated per-process ZDoom ini files
 - **`gymnasium.wrappers.ResizeObservation` silently drops a size-1 channel dim.** It *declares* an output shape of `(84, 84, 1)` but internally calls `cv2.resize`, which returns `(84, 84)` for single-channel input — the declared and actual shapes disagree, and this breaks `VecFrameStack` downstream. Fixed by resizing the plain 2D grayscale image (`keep_dim=False`), then explicitly restoring the channel dim with `ReshapeObservation(env, (84, 84, 1))`.
 - **Some scenario cfgs declare `screen_format = GRAY8`** (`rocket_basic`, `simpler_basic`), which arrives single-channel and would crash the grayscale step. `envs/common.py` forces `RGB24` at `gym.make` time for every scenario (a no-op for the rest).
 - **The full-game cfgs enable ViZDoom's audio buffer**, which requires a working OpenAL device and fails at `DoomGame.init()` without one. `envs/doom_level_env.py` disables audio (and automap) buffers; only `basic_audio` keeps audio on, intentionally.
+- **Doom's `KILLCOUNT` also counts monsters killed by other monsters (infighting).** The old kill bonus paid per `KILLCOUNT` increase, and in `deadly_corridor` the enemies shoot each other across the corridor, so the shaped agent learned to never fire (0% `ATTACK`) and still collect about one kill bonus per episode. Fixed by `KillCreditTracker` in `envs/common.py`: a kill only counts if the agent dealt damage in the last 8 agent steps. Runs before 2026-12-10 were paid for raw kills.
 
 ## Future enhancements (1-3 done, rest ideas)
 
@@ -255,7 +280,7 @@ Candidate next steps once the remaining scenarios have trained, roughly in value
 | 8 | **Behavior-cloning warm start from human play** (ViZDoom `SPECTATOR` mode → supervised pretrain → PPO) | Skips the random-wandering phase; bridges supervised learning and RL |
 | 9 | **Experiment hygiene** — eval-episode MP4s, `--seed` flag, leaderboard from `training_history.jsonl` | Keeps many experiments comparable |
 
-1, 2, and 3 are implemented. 1 and 2 haven't been exercised end-to-end against a full scenario on this machine yet — try `python ablation.py --scenario basic --timesteps 20000` with nothing else training/watching. 3 (the new PPO hyperparameters) takes effect automatically on the next real `python scenarios/train_*.py` run — nothing extra to do to try it. Suggested next move: re-run `defend_the_center` under the new hyperparameters for a trustworthy baseline, then item 4.
+1, 2, and 3 are implemented. 1 and 2 haven't been exercised end-to-end against a full scenario on this machine yet — try `python ablation.py --scenario basic --timesteps 20000` with nothing else training/watching. 3 (the new PPO hyperparameters) takes effect automatically on the next real `python scenarios/train_*.py` run — nothing extra to do to try it. `defend_the_line` was the first real run under the new hyperparameters and learned to shoot (see Status). Suggested next moves: train `health_gathering` (needed before `health_gathering_supreme` can warm-start), retrain `deadly_corridor` from its baseline with the fixed kill credit, then item 4.
 
 ## Related workspace projects
 

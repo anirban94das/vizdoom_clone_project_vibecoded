@@ -27,11 +27,21 @@ This came up early in the project and was deliberately ruled out: ViZDoom needs 
 
 Every single-player ViZDoom training scenario is implemented, each with its own train/watch script and its own model:
 
-- **Trained and working:** `basic` (one room, one monster — proved the pipeline) and `deadly_corridor` (corridor full of enemies at max difficulty; its sparse built-in reward is augmented with **reward shaping** — bonus reward for hits, kills, exploring new ground, picking up weapons).
-- **Implemented, still to be trained:** `defend_the_center` / `defend_the_line` (stand your ground, turn and shoot), `health_gathering` (+ a harder `supreme` maze variant — grab medkits, survive an acid floor), `my_way_home` (find your way out of a maze), `predict_position` (lead a moving target with one rocket), `take_cover` (pure dodging), and the basic variants `simpler_basic`, `rocket_basic`, and `basic_audio` (the network gets *sound* as well as pixels).
+- **Trained and working:** `basic` (one room, one monster — proved the pipeline) and `defend_the_line` (stand your ground and shoot what comes at you — it gets about 11 kills per round, though it still dies at the end of every round).
+- **Trained, but it learned to cheat:** `deadly_corridor` (corridor full of enemies at max difficulty; its sparse built-in reward is augmented with **reward shaping** — bonus reward for hits, kills, exploring new ground, picking up weapons). See "A lesson in reward hacking" below — it needs retraining.
+- **Have a saved model, not checked yet:** `simpler_basic`, `rocket_basic`.
+- **Implemented, still to be trained:** `defend_the_center` (stand your ground, turn and shoot), `health_gathering` (+ a harder `supreme` maze variant — grab medkits, survive an acid floor), `my_way_home` (find your way out of a maze), `predict_position` (lead a moving target with one rocket), `take_cover` (pure dodging), and the basic variants `simpler_basic`, `rocket_basic`, and `basic_audio` (the network gets *sound* as well as pixels).
 - **Actual DOOM levels:** `train_doom_level.py --map E1M1` (or any map up to `E4M9` / `MAP32`) trains on real game maps. Out of the box it uses Freedoom (free, bundled with vizdoom); if you own DOOM/DOOM II, drop `doom.wad`/`doom2.wad` into `wads/` and they're used automatically.
 
 Reward shaping is per-level: each scenario's env module turns on only the bonuses that match its objective (e.g. exploration bonus for the maze levels, health-change bonus for the medkit levels, nothing at all for `basic`). Every knob is editable in the UI or via CLI flags.
+
+### A lesson in reward hacking
+
+The `deadly_corridor` agent was given +20 bonus points per kill, and it seemed to be getting about one kill per round. Watching it play showed something odd: it **never pressed fire, not once**. It just ran straight down the corridor.
+
+What was going on: the game's kill counter counts *every* monster that dies, including monsters that die from friendly fire. The corridor has enemies on both sides shooting across it, so when the agent ran through the middle, they hit each other. The agent found that running through the crossfire earned kill points without the risk of stopping to aim. It wasn't wrong — it got exactly what the reward said to get. That's called **reward hacking**, and it's one of the classic RL pitfalls: the agent optimises the number you wrote down, not the thing you meant.
+
+The fix: a kill now only counts if the agent itself damaged something in the second before it. The training logs show both numbers — `kills` (everything that died) and `credited_kills` (what the agent actually did) — so a gap between them is easy to spot.
 
 Every scenario **auto-resumes**: each training script checks for a single model file under `models/latest/` on startup and continues from it if present, otherwise starts fresh. Training periodically overwrites that same file (~every 10k steps) rather than keeping numbered checkpoints — so there's always exactly one "current" model per scenario.
 
@@ -45,7 +55,10 @@ Easiest path — a small desktop UI:
 ```powershell
 .venv\Scripts\python.exe train_ui.py
 ```
-Pick any of the 14 levels, tweak reward-bonus values if you want, hit Start Training / Watch Agent. Four more buttons:
+Pick any of the 14 levels, tweak reward-bonus values if you want, hit Start Training / Watch Agent. More buttons:
+
+- **Watch All...** — a "highlight reel": tick the levels you want (only ones with a trained model can be picked), say how many rounds each, and it plays them one after another in a game window, writing a one-line score for every round into the log. **Next Level** skips ahead, **Stop Watching** ends it. Fine to run while something is training.
+- **Auto-Train...** — same idea for training: tick some levels and it trains them one after another while you're away.
 
 - **Run Ablation** — runs that "try the knobs" script from Future enhancement #2 below for the selected level, right from the UI (enter how many timesteps per knob-set first). Can't run at the same time as Start Training — they both need the whole machine's worth of parallel game instances, so it's the same Stop button for either. A **Stop Ablation** button sits right next to it too, in case the top Stop button isn't obvious from here — both do the exact same thing, Stop Ablation just only lights up while an ablation run is actually going.
 - **Visualize Model** — draws a picture of the neural network itself (what layers it has, how big) from that level's saved model, right there next to the log.
@@ -58,6 +71,7 @@ Or from the command line:
 python scenarios/train_basic.py            # one scenarios/train_*.py per level — never two at once
 python scenarios/train_doom_level.py --map E1M1   # a real DOOM level
 python scenarios/watch_agent.py            # separate terminal, see it actually play, live
+python scenarios/watch_all.py --episodes 3 # watch every trained level, 3 rounds each, with a score table at the end
 tensorboard --logdir logs/tensorboard     # reward/loss curves over time
 python export_model.py basic              # / import_model.py <file> --scenario basic
 python ablation.py --scenario basic --timesteps 20000   # see "Future enhancements" #1/#2 below
@@ -67,6 +81,7 @@ python ablation.py --scenario basic --timesteps 20000   # see "Future enhancemen
 
 - `envs/` — the Gymnasium environment setup: one `*_env.py` per level holding its reward-shaping defaults, plus shared preprocessing/wrappers in `common.py`
 - `scenarios/` — one short PPO training entry point (`train_*.py`) and one live viewer (`watch_agent_*.py`) per level; run them from the repo root. The shared machinery lives in `train_common.py`
+- `scenarios/watch_all.py` — the "highlight reel": watches every trained level in turn (what the UI's Watch All button does)
 - `scenarios/_bootstrap.py` — tiny helper each scenario script imports first so it can still find `train_common` / `envs` from the subfolder
 - `train_ui.py` — the GUI wrapper around all of the above
 - `model_io.py` + `export_model.py` / `import_model.py` — save a trained model to one file / load one back in (what the UI's Export/Import buttons run)
@@ -78,7 +93,7 @@ python ablation.py --scenario basic --timesteps 20000   # see "Future enhancemen
 
 ## What's next on the roadmap
 
-Everything is implemented; most of it hasn't *trained* yet. The plan: run each new scenario end-to-end (roughly easiest-first: `defend_the_line` → `health_gathering` → its `supreme` variant → `my_way_home` → `take_cover` → `predict_position` → the basic variants) and confirm the reward curve trends upward, tuning each level's reward-shaping defaults as results come in. Then the big one: full DOOM levels (`E1M1` onward), which is also where the deferred LLM-as-strategic-planner idea would slot in if revisited.
+Everything is implemented; most of it hasn't *trained* yet. `defend_the_line` is done; `deadly_corridor` needs a fresh run now that its kill bonus is fixed. The plan: run each remaining scenario end-to-end (roughly easiest-first: `health_gathering` → its `supreme` variant → `my_way_home` → `take_cover` → `predict_position` → the basic variants) and confirm the reward curve trends upward, tuning each level's reward-shaping defaults as results come in. Then the big one: full DOOM levels (`E1M1` onward), which is also where the deferred LLM-as-strategic-planner idea would slot in if revisited.
 
 ## Future enhancements (ideas on the shelf)
 
